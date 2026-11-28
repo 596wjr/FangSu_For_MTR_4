@@ -65,6 +65,7 @@ public class ModNetwork {
         com.fangsu.train.data.TrainDataNetwork.register();
         com.fangsu.train.data.TrainDataServerMtr4.register();
         com.fangsu.platform.CurvedPlatformPackets.registerServer();
+        com.fangsu.escalator.EscalatorPackets.registerServer();
         com.fangsu.platform.PlatformDoorPackets.registerServer();
         com.fangsu.platform.PlatformDoorTrainDriver.register();
         AnnouncementSpeakerPackets.register();
@@ -114,6 +115,7 @@ public class ModNetwork {
      */
     public static void initClient() {
         com.fangsu.platform.CurvedPlatformPackets.registerClient();
+        com.fangsu.escalator.EscalatorPackets.registerClient();
         com.fangsu.platform.PlatformDoorPackets.registerClient();
         BarrierSoundPackets.registerClient();
         TurnoutBindingPayload.registerClient();
