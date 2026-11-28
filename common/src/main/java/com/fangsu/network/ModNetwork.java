@@ -63,6 +63,8 @@ public class ModNetwork {
 
     public static void init() {
         com.fangsu.ticketSystem.v2.TicketPackets.register();
+        com.fangsu.train.data.TrainDataNetwork.register();
+        com.fangsu.train.data.TrainDataServerMtr4.register();
         com.fangsu.platform.CurvedPlatformPackets.registerServer();
         com.fangsu.platform.PlatformDoorPackets.registerServer();
         com.fangsu.platform.PlatformDoorTrainDriver.register();
@@ -80,6 +82,7 @@ public class ModNetwork {
         // 逐轨道超高编辑（三个倾斜控制点 + 半轨距）：载荷与校验都在 RailTiltPackets 里，
         // 注册位置紧挨 NODE_REFRESH_RAIL（同属「轨道几何编辑」这一类 C2S 通道）。
         RailTiltPackets.registerServer();
+        ServiceRailPackets.registerServer();
         NetworkManager.registerReceiver(
                 NetworkManager.Side.C2S,
                 TICKET_MACHINE_SYNC,
@@ -343,6 +346,7 @@ public class ModNetwork {
             FriendlyByteBuf buf,
             NetworkManager.PacketContext ctx
     ) {
+        if (buf.readableBytes() < Long.BYTES) return;
         BlockPos pos = buf.readBlockPos();
         byte[] payload = new byte[buf.readableBytes()];
         buf.readBytes(payload);
@@ -356,12 +360,17 @@ public class ModNetwork {
             //#else
             //$$ Level level = player.level;
             //#endif
-            BlockEntity be = level.getBlockEntity(pos);
-
-            if (be instanceof BlockEntityScreendoorCentralControl ctrl) {
+            if (!(level instanceof net.minecraft.server.level.ServerLevel server)
+                    || player.distanceToSqr(pos.getX() + .5, pos.getY() + .5, pos.getZ() + .5) > 64
+                    || !com.fangsu.platform.PlatformPlacementPolicy.accessible(server, player, pos)) return;
+            if (level.getBlockEntity(pos) instanceof BlockEntityScreendoorCentralControl ctrl) {
                 FriendlyByteBuf safeBuf =
                         new FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(payload));
-                ctrl.readSync(safeBuf);
+                try {
+                    ctrl.readSync(safeBuf, player);
+                } finally {
+                    safeBuf.release();
+                }
             }
         });
     }
