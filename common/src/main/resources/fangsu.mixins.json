@@ -44,6 +44,7 @@
     "EscalatorCameraMixin"
   ],
   "mixins": [
+    "EscalatorGuardCollisionMixin",
     "StationOpeningMixin",
     "DashboardServiceRailsMixin",
     "DashboardServiceRailsSchemaMixin",
