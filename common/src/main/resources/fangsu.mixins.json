@@ -40,7 +40,8 @@
     "JcmStopsDataCacheMixin",
     "EditDepotScreenMixin",
     "PlatformOverlayWorldMixin",
-    "PlatformFrustumAccessor"
+    "PlatformFrustumAccessor",
+    "EscalatorCameraMixin"
   ],
   "mixins": [
     "StationOpeningMixin",
