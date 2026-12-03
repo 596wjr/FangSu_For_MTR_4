@@ -1,12 +1,18 @@
 package com.fangsu.utils;
 
 import com.fangsu.Main;
+import com.fangsu.mixin.DepotDataAccess;
 import com.fangsu.mixin.SidingPathFinderAccessorMixin;
+import org.mtr.core.data.Data;
 import org.mtr.core.data.Depot;
 import org.mtr.core.data.PathData;
+import org.mtr.core.data.Position;
+import org.mtr.core.data.Rail;
 import org.mtr.core.data.SavedRailBase;
 import org.mtr.core.path.SidingPathFinder;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -22,18 +28,12 @@ import java.util.function.BiConsumer;
  * 设计要点：
  * <ul>
  *   <li>单线程 daemon 工作线程串行执行所有车厂任务，不占模拟线程 tick；</li>
- *   <li>工作线程只碰任务快照（finder 队列副本 + 本地结果路径），不跨线程写车厂状态；
+ *   <li>工作线程在独立的轨道连接表和跑道表上寻路，关闭车厂界面保存时触发的
+ *       {@code Data#sync()} 可以照常重建实时路网；
  *       完成回执在下次 {@link Depot#tick()}（模拟线程）里 apply，等价原版回调所在线程，
  *       写 {@code depot.path}、{@code PathData.writePathCache}、发 S2C 的语义不变；</li>
  *   <li>重按刷新时 {@code generateMainRoute} 会重建 finder 队列，快照首元素引用不同即
- *       判定为新一代任务，旧任务 discarded 后其回执不落盘；</li>
- *   <li>寻路读 {@code data.positionsToRail} 等网络图 map，与模拟线程并发修改的窗口与
- *       MTR3 原版独立线程寻路一致：fastutil 无 fail-fast，可能漏路径或（罕见）抛
- *       {@code ConcurrentModificationException}——关闭车厂 UI 时服务端 {@code data.sync}
- *       重建网络图即会触发。此类瞬时异常在 {@link Task#run} 中对同段有界重试
- *       （{@link #MAX_SEGMENT_RETRIES} × {@link #RETRY_SLEEP_MS}）而非直接判失败，
- *       避免「刷新时关闭 UI 有概率导致刷新直接失败」；仅重试耗尽（网络被持续修改）
- *       或超时才按失败回执。</li>
+ *       判定为新一代任务，旧任务的结果不再应用。</li>
  * </ul>
  * 侧线级寻路（{@code Siding.tick}）仍走原版 5ms 节流，侧线路径短通常 1~3 tick 完成，
  * 非主路径生成瓶颈，不在本类范围。
@@ -42,12 +42,6 @@ public final class DepotPathGenerationManager {
 
     /** 单任务超时上限：防寻路死循环拖住工作线程（30 分钟），超时按失败回执。 */
     private static final long TASK_TIMEOUT_MS = 30 * 60 * 1000L;
-
-    /** 单段寻路遇到瞬时并发异常（如关闭车厂 UI 触发 {@code data.sync} 重建网络图）时的重试次数上限。 */
-    private static final int MAX_SEGMENT_RETRIES = 6;
-
-    /** 每次重试前的等待时长：让并发的网络图重建（{@code data.sync}）完成后再读同段。 */
-    private static final long RETRY_SLEEP_MS = 30L;
 
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {
         final Thread thread = new Thread(r, "fangsu-depot-pathgen");
@@ -73,6 +67,8 @@ public final class DepotPathGenerationManager {
     public static void handleDepotTick(Depot depot, ObjectArrayList<PathData> path, ObjectArrayList<?> sidingPathFinders,
                                        long cruisingAltitude, Runnable callbackSuccess, BiConsumer<?, ?> callbackFail) {
         if (sidingPathFinders.isEmpty()) {
+            final Task task = TASKS.remove(depot);
+            if (task != null) task.discard();
             return;
         }
         Task task = TASKS.get(depot);
@@ -84,7 +80,8 @@ public final class DepotPathGenerationManager {
             if (task != null) {
                 task.discard();
             }
-            task = new Task(sidingPathFinders, cruisingAltitude, callbackSuccess, callbackFail);
+            final Data data = ((DepotDataAccess) (Object) depot).fangsu$getData();
+            task = new Task(data, sidingPathFinders, cruisingAltitude, callbackSuccess, callbackFail);
             TASKS.put(depot, task);
             try {
                 WORKER.submit(task::run);
@@ -130,7 +127,7 @@ public final class DepotPathGenerationManager {
         private volatile SavedRailBase<?, ?> failStart;
         private volatile SavedRailBase<?, ?> failEnd;
 
-        Task(ObjectArrayList<?> snapshot, long cruisingAltitude, Runnable successCallback, BiConsumer<?, ?> failCallback) {
+        Task(Data data, ObjectArrayList<?> snapshot, long cruisingAltitude, Runnable successCallback, BiConsumer<?, ?> failCallback) {
             this.snapshot = new ObjectArrayList<>(snapshot);
             this.firstFinder = this.snapshot.get(0);
             this.cruisingAltitude = cruisingAltitude;
@@ -139,6 +136,20 @@ public final class DepotPathGenerationManager {
             @SuppressWarnings("unchecked")
             final BiConsumer<Object, Object> castedFailCallback = (BiConsumer<Object, Object>) failCallback;
             this.failCallback = castedFailCallback;
+
+            // 在模拟线程完整复制连接表。同一次刷新中的各段共用这一份快照。
+            final var connections = new Object2ObjectOpenHashMap<Position, Object2ObjectOpenHashMap<Position, Rail>>(
+                    data.positionsToRail.size());
+            data.positionsToRail.forEach((position, rails) ->
+                    connections.put(position, new Object2ObjectOpenHashMap<>(rails)));
+            final var inbound = new Object2ObjectOpenHashMap<>(data.runwaysInbound);
+            final var outbound = new ObjectOpenHashSet<>(data.runwaysOutbound);
+            for (final Object finder : this.snapshot) {
+                final var access = (SidingPathFinderAccessorMixin) finder;
+                access.fangsu$setPositionsToRail(connections);
+                access.fangsu$setRunwaysInbound(inbound);
+                access.fangsu$setRunwaysOutbound(outbound);
+            }
         }
 
         /** worker 线程入口：等价 findPathTick 的循环体，但无 5ms 节流，全速逐段寻路。 */
@@ -153,44 +164,15 @@ public final class DepotPathGenerationManager {
                     return;
                 }
                 final SidingPathFinder<?, ?, ?, ?> finder = (SidingPathFinder<?, ?, ?, ?>) snapshot.get(0);
-                // tick() 读 data.positionsToRail 等共享网络图 map，与模拟/网络线程并发重建
-                // （典型触发：关闭车厂 UI 时 onClose→saveData 发 PacketUpdateData，服务端
-                // UpdateDataRequest.update 调 data.sync 重建 positionsToRail）冲突会抛瞬时
-                // ConcurrentModificationException。这种异常是瞬时的，重试同段（有界）而非
-                // 直接判失败，避免「刷新线路时关闭 UI 有概率导致刷新直接失败」。
-                // 说明：findPath() 在 getConnections 抛异常前只部分写入 globalBlacklist（写入的
-                // 键值与重试时的 elapsedTime 相同），重试不会破坏 A* 状态，最多让个别节点提前
-                // 视为已访问，不影响正确性；仅当重试耗尽（网络图被持续修改）或超时才按失败回执。
-                // 不能声明 final：赋值发生在 while(true) 循环体内，javac 会误判
-                // 「可能在 loop 中重复赋值」（虽然实际只 break 时赋一次）
-                ObjectArrayList<PathData> tempPath;
-                int retries = 0;
-                while (true) {
-                    try {
-                        // SidingPathFinder 为 final class，javac 拒绝直接 cast 到编译期不可见的接口，
-                        // 需先经 Object；运行时接口由 mixin 注入，cast 与调用均正常
-                        tempPath = ((SidingPathFinderAccessorMixin) (Object) finder).fangsu$invokeTick(cruisingAltitude);
-                        break;
-                    } catch (Throwable t) {
-                        retries++;
-                        if (discarded) {
-                            return; // 新一代任务已接管，静默放弃（不写回执）
-                        }
-                        if (retries > MAX_SEGMENT_RETRIES) {
-                            // 寻路期间网络图被并发修改等且重试仍失败：视为该段失败（与 MTR3 原版异常→回 0 语义一致）
-                            Main.LOGGER.warn("[方速] 车厂寻路段持续异常（可能寻路期间网络被修改）: {} -> {}", finder.startSavedRail, finder.endSavedRail, t);
-                            fail(finder);
-                            return;
-                        }
-                        try {
-                            // 短暂让出，给并发的网络图重建（data.sync）让出窗口
-                            Thread.sleep(RETRY_SLEEP_MS);
-                        } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt();
-                            fail(finder);
-                            return;
-                        }
+                final ObjectArrayList<PathData> tempPath;
+                try {
+                    tempPath = ((SidingPathFinderAccessorMixin) (Object) finder).fangsu$invokeTick(cruisingAltitude);
+                } catch (Throwable exception) {
+                    if (!discarded) {
+                        Main.LOGGER.warn("[方速] 车厂寻路段异常: {} -> {}", finder.startSavedRail, finder.endSavedRail, exception);
+                        fail(finder);
                     }
+                    return;
                 }
                 if (tempPath == null) {
                     continue; // 该段仍在迭代，全速旋转至出结果
