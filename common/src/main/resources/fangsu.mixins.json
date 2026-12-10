@@ -40,9 +40,11 @@
     "JcmStopsDataCacheMixin",
     "EditDepotScreenMixin",
     "PlatformOverlayWorldMixin",
-    "PlatformFrustumAccessor"
+    "PlatformFrustumAccessor",
+    "TicketItemRendererMixin"
   ],
   "mixins": [
+    "TicketMachineChunkMixin",
     "StationOpeningMixin",
     "DashboardServiceRailsMixin",
     "DashboardServiceRailsSchemaMixin",
