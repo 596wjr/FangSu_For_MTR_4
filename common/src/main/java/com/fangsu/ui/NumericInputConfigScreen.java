@@ -36,6 +36,9 @@ import java.util.function.Consumer;
  * 上一批已销毁的控件留在状态机里。
  */
 public abstract class NumericInputConfigScreen extends BasicConfigScreen {
+    @Override
+    protected boolean usesDefaultConfigFrame() { return false; }
+
 
     // ==================== 单行数值行的控件尺寸 ====================
     //
