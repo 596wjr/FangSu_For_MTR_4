@@ -1,6 +1,7 @@
 package com.fangsu.mtr;
 
 import com.fangsu.Main;
+import com.fangsu.train.VehicleOverride;
 import com.fangsu.utils.ResourceUtil;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -22,7 +23,7 @@ import java.util.Map;
  * 把方速 custom_trains 注册为 MTR 4 可选车型，并补注册因加载顺序遗漏的旧式资源包车型。
  * <p>
  * MTR 4.0.5 的 {@code LegacyVehicleResource} 转换依赖 base_train_type 在 VEHICLES_CACHE 中命中，
- * 且文件含 custom_trains 时 lifts 会被丢弃，跨文件处理顺序不确定时会静默跳过且无日志——
+ * 跨文件处理顺序不确定时会静默跳过且无日志——
  * 因此 custom_trains 放在 fangsu 命名空间、由本类自行转换注册：复制 MTR 内置 base 车型 JSON，
  * 按 custom_trains 覆盖 id/name/color/description 等字段（与 MTR 转换结果一致，保证
  * {@link LcdVehicleRegistry} 的 {@code mtr_custom_train_<key>_<variation>} ID 匹配），
@@ -143,8 +144,13 @@ public final class CustomTrainRegister {
                         continue;
                     }
 
+                    final String vehicleId = "mtr_custom_train_" + trainKey + variant[0];
+                    final boolean[] overridden = {false};
+                    CustomResourceLoader.getVehicleById(TransportMode.TRAIN, vehicleId, pair ->
+                            overridden[0] = vehicleId.equals(((VehicleOverride) (Object) pair.left()).fangsu$getOverrideTarget()));
+                    if (overridden[0]) continue;
                     final JsonObject copy = base.deepCopy();
-                    copy.addProperty("id", "mtr_custom_train_" + trainKey + variant[0]);
+                    copy.addProperty("id", vehicleId);
                     copy.addProperty("name", train.get("name").getAsString() + variant[1]);
                     if (train.has("color")) copy.addProperty("color", train.get("color").getAsString());
                     if (train.has("description")) copy.addProperty("description", train.get("description").getAsString());
@@ -166,7 +172,7 @@ public final class CustomTrainRegister {
                     final org.mtr.libraries.com.google.gson.JsonElement mtrEl =
                             org.mtr.libraries.com.google.gson.JsonParser.parseString(copy.toString());
                     CustomResourceLoader.registerVehicle(new VehicleResource(new JsonReader(mtrEl), provider));
-                    if (registeredProbeId == null) registeredProbeId = copy.get("id").getAsString();
+                    if (registeredProbeId == null) registeredProbeId = vehicleId;
                     registered++;
                 }
             }
