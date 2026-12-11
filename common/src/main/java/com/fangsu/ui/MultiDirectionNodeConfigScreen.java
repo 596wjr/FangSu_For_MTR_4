@@ -67,8 +67,7 @@ import java.util.stream.Collectors;
  *   <li><b>输入模式</b>：每行<b>只有输入框</b>（占满列宽），不构造滑块。</li>
  * </ul>
  * 机制本身在基类 {@link NumericInputConfigScreen} 里，与 {@link RailTiltConfigScreen} 共用同一份实现
- * （两种模式的行高都取 {@link NumericInputConfigScreen#ROW_HEIGHT}，切换时行高不变、其他行不动，
- * 也<b>不改任何数值</b>；同一时刻只允许一行处于编辑态）。
+ * 侧栏两种模式使用相同的行高，且同一时刻只允许一行处于编辑态。
  * <p>
  * <b>写入顺序</b>：{@code BE_SYNC} → {@code NODE_REFRESH_RAIL}。姿态（平移 / 俯仰 / 翻滚 / 开关 / 半轨距）
  * 也随刷新请求一起发送，所以顺序不再影响正确性（见 {@code ModNetwork.handleNodeRefreshRail} 的说明），
@@ -95,17 +94,6 @@ public class MultiDirectionNodeConfigScreen extends SidebarConfigScreen {
     //
     // 因此本次改动没有放大任何滑块区间（拖动的手感、可点的范围一律不变），
     // 只是把硬边界放宽，并给每行补上可点击的数值框，让超出滑块范围的值可以键入。
-    //
-    // 【清理清单 —— 本文件里已经没有调用点的死代码，留给后续清理批次删除】
-    // 外轨超高开关 / 半轨距两行留在逐轨道界面（{@link RailTiltConfigScreen}）里之后，
-    // 这些成员只剩「被自己引用」：
-    //   * 常量 HALF_GAUGE_SLIDER_MIN / HALF_GAUGE_SLIDER_MAX / HALF_GAUGE_STEP；
-    //   * 方法 toggleSuperelevation / setHalfGauge / addHalfGaugeRow / formatHalfGauge。
-    // 刻意<b>不</b>在本批次删除：它们镜像的 BE 字段（superelevation / halfGaugeM）仍然
-    // 参与 BE_SYNC 全量载荷（本界面只是不再改动它们），字段、常量、UI 三者要一起清才安全。
-    // 字段 rollDeg 与 ROLL_SLIDER_* / setRoll 都<b>不是</b>死代码：本面板的「翻滚角」一行用它们。
-    // 字段 superelevation / halfGaugeM 本身也不是死代码：它们从 BE 读入、原样写回
-    // （{@link #applyRailPose()} 与 {@link #save()}），是「不改动节点级回退值」的实现。
 
     /** 平移步进：1/16 格，与 {@code ObjBlockConfigScreen} 的物件平移一致。 */
     private static final float TRANSLATE_STEP = 0.0625f;
@@ -151,29 +139,6 @@ public class MultiDirectionNodeConfigScreen extends SidebarConfigScreen {
     private static final float ROLL_SLIDER_MAX = 20f;
     private static final float ROLL_STEP = 0.5f;
 
-    /**
-     * 半轨距（米）滑块区间与步进。步进 0.005 m = 5 mm：轨距按毫米调整，5 mm 足够精细，
-     * 又不会因为太小而拖不准。注意默认值 0.7175 不是 0.005 的整数倍：控件初值原样显示
-     * {@code 0.7175}，用户一旦拖动就吸附到 0.005 的网格（例如 0.7200），这是刻意的 ——
-     * 默认值要保持「标准轨距的一半」这一精确语义，而手动调整用整齐的毫米网格更方便。
-     * <p>
-     * 滑块保持旧的 [0.5, 1.0]（步进也一字未动）；硬边界是
-     * {@link BlockEntityMultiDirectionNode#MIN_HALF_GAUGE} /
-     * {@link BlockEntityMultiDirectionNode#MAX_HALF_GAUGE} 对应的
-     * [0.25, 2.0]，同样只能从输入框键入。
-     * <p>
-     * 【死代码】P4b 起半轨距一行已从本面板移除（逐轨道半轨距在 {@link RailTiltConfigScreen} 里编辑，
-     * 区间/步进与这里一致），这三个常量现在只被同为死代码的 {@link #addHalfGaugeRow} /
-     * {@link #setHalfGauge(float)} 引用，留给后续清理批次删除。
-     */
-    private static final float HALF_GAUGE_SLIDER_MIN = 0.5f;
-    private static final float HALF_GAUGE_SLIDER_MAX = 1.0f;
-    private static final float HALF_GAUGE_STEP = 0.005f;
-
-    // 「单行数值行的控件尺寸」常量（ROW_HEIGHT / SLIDER_HEIGHT / VALUE_BOX_* / SLIDER_MIN_WIDTH /
-    // CONTROL_GAP）与整套「滑块 ⇄ 输入框」机制已抽到基类 {@link NumericInputConfigScreen}，
-    // 逐轨道超高界面复用同一套，不再有第二份实现。
-
     /** 半径步进按钮（沿用旧 NodeAngleScreen / 原版 RailModifierScreen 的六档）。 */
     private static final String[] RADIUS_BUTTON_LABELS = {"-10", "-1", "-.1", "+.1", "+1", "+10"};
     private static final double[] RADIUS_BUTTON_STEPS = {-10, -1, -0.1, 0.1, 1, 10};
@@ -217,9 +182,9 @@ public class MultiDirectionNodeConfigScreen extends SidebarConfigScreen {
      * 中心线抬升 {@code 半轨距·|sin(roll)|} 消失）；纵坡不受影响。
      * 关闭时「半轨距」一行灰显不可编辑，因为此时它没有任何几何效果。
      */
-    private boolean superelevation;
+    private final boolean superelevation;
     /** 半轨距（米，镜像 BE 的 {@code rollOffsetM}）：外轨超高抬升中心线的系数。 */
-    private double halfGaugeM;
+    private final double halfGaugeM;
     /**
      * 旋转绑定开关（仅右列，锁定时恒为 true）。
      * <p>
@@ -449,49 +414,6 @@ public class MultiDirectionNodeConfigScreen extends SidebarConfigScreen {
         minecraft.setScreen(new RailTiltConfigScreen(rail, this));
     }
 
-    /**
-     * 「半轨距」一行：标签 + 米制数值控件（滑块 + 可点击数值框；关闭全局滑块时只有数值框）。
-     * <p>
-     * 滑块区间 [{@link #HALF_GAUGE_SLIDER_MIN}, {@link #HALF_GAUGE_SLIDER_MAX}]、步进
-     * {@link #HALF_GAUGE_STEP}（<b>步进未改</b>，仍是 0.005 m）；硬边界是
-     * [{@link BlockEntityMultiDirectionNode#MIN_HALF_GAUGE},
-     * {@link BlockEntityMultiDirectionNode#MAX_HALF_GAUGE}]，比滑块区间宽，只能键入。
-     * <p>
-     * <b>外轨超高开关关闭时整行灰显、不可编辑</b>：半轨距只在外轨超高（滚转抬升）里起作用，
-     * 开关关闭时改它没有任何几何效果，留着可点只会误导用户。
-     * <p>
-     * 灰显用「换成 {@code active = false} 的按钮」，而不是给滑块置 {@code active = false}：
-     * {@code SliderWidget.mouseClicked / mouseDragged} 直接转发给内部的 {@code AbstractSliderButton}，
-     * 内层仍是 active，外层置 false 既挡不住点击、也不改变内层的绘制颜色；按钮才是真正点不动的控件。
-     * 开关翻转会 {@code requestRebuild()}，本行随之在「可编辑」与「灰显」之间切换。
-     * <p>
-     * 【死代码】P4b 起本面板不再有半轨距一行（{@link #buildScrollableContent} 里已无调用点），
-     * 逐轨道半轨距改在 {@link RailTiltConfigScreen} 里编辑；本方法只被 javadoc 引用，留给后续清理批次删除。
-     */
-    private int addHalfGaugeRow(int areaLeft, int y, int rowWidth, boolean enabled) {
-        final Component label = ComponentHelper.translatable("ui.fangsu.multi_direction_node.halfGauge");
-        if (!enabled) {
-            addEntry(createTextLabel(areaLeft, y, label, TextLabel.Align.LEFT, 0x888888, false), y);
-            y += 8;
-            final Button disabled = addButton(areaLeft, y, Math.min(rowWidth, 80), 20,
-                    ComponentHelper.literal(formatHalfGauge()), b -> {
-                    });
-            disabled.active = false;
-            addEntry(disabled, y);
-            return y + ROW_HEIGHT;
-        }
-        return addAxisRow(areaLeft, y, rowWidth, label, (float) halfGaugeM,
-                HALF_GAUGE_SLIDER_MIN, HALF_GAUGE_SLIDER_MAX, HALF_GAUGE_STEP,
-                this::setHalfGauge, () -> (float) halfGaugeM, this::applyRailPose);
-    }
-
-    /** 灰显态下显示当前半轨距，例如 {@code 0.7175 M}（与滑块模式的数值格式一致，保留 4 位小数）。 */
-    private String formatHalfGauge() {
-        return String.format("%.4f M", halfGaugeM);
-    }
-
-    // ==================== 旋转绑定开关 ====================
-
     // ==================== 节点写入（平移 / 方向 / 角度） ====================
 
     /**
@@ -536,34 +458,6 @@ public class MultiDirectionNodeConfigScreen extends SidebarConfigScreen {
      */
     private void setRoll(float value) {
         rollDeg = BlockEntityMultiDirectionNode.clampRoll(value);
-    }
-
-    /**
-     * 半轨距（米）：钳制到硬边界
-     * [{@link BlockEntityMultiDirectionNode#MIN_HALF_GAUGE}, {@link BlockEntityMultiDirectionNode#MAX_HALF_GAUGE}]
-     * （[0.25, 2.0]），并与 BE 的 {@code clampHalfGauge} 走同一条钳制（NaN / 无穷 → 标准轨距的一半）。
-     * 滑块区间仍是 [0.5, 1.0]、步进仍是 0.005 m（一字未改），因此放大后的区间同样只能键入。
-     * <p>
-     * 【死代码】P4b 起本面板不再有半轨距一行，本方法只被同为死代码的 {@link #addHalfGaugeRow} 引用。
-     */
-    private void setHalfGauge(float value) {
-        halfGaugeM = BlockEntityMultiDirectionNode.clampHalfGauge(value);
-    }
-
-    /**
-     * 翻转外轨超高开关：立即写 BE + 重建轨道，并重建界面。
-     * <p>
-     * 重建界面是必须的：开关只门控滚转，翻转后「半轨距」一行要在可编辑 / 灰显之间切换，
-     * 而控件是在 {@link #buildScrollableContent} 里按当前开关状态构造的。
-     * <p>
-     * 【死代码】P4b 起本面板不再有外轨超高开关一行，本方法已无调用点。
-     * 注意：现在「翻转开关」这件事<b>没有</b> UI 入口了，但开关本身仍在 BE 里、仍随载荷同步
-     * （见类注释的清理清单），对没有逐轨道超高的轨道照常生效。
-     */
-    private void toggleSuperelevation() {
-        superelevation = !superelevation;
-        applyRailPose();
-        requestRebuild();
     }
 
     /**
