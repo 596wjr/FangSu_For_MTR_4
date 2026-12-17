@@ -54,9 +54,11 @@
     "EditDepotScreenMixin",
     "PlatformOverlayWorldMixin",
     "PlatformFrustumAccessor",
+    "EscalatorCameraMixin",
     "TicketItemRendererMixin"
   ],
   "mixins": [
+    "EscalatorGuardCollisionMixin",
     "TicketMachineChunkMixin",
     "StationOpeningMixin",
     "DashboardServiceRailsMixin",
